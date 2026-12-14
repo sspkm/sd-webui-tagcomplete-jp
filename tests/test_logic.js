@@ -6,7 +6,7 @@ const fs = require("fs");
 const path = require("path");
 const {
     tacjpParseTSV, tacjpSearch, tacjpCurrentToken, tacjpInsert, tacjpFormatTag,
-    tacjpFormatCount, tacjpPopupTop,
+    tacjpFormatCount, tacjpPopupTop, tacjpMoveSelection,
 } = require("../javascript/tagcomplete-jp.js");
 
 const SAMPLE = [
@@ -136,6 +136,20 @@ assert.strictEqual(tacjpPopupTop(100, 120, 520, 0, 900), 124);
 assert.strictEqual(tacjpPopupTop(700, 720, 520, 0, 900), 176);
 assert.strictEqual(tacjpPopupTop(300, 320, 520, 0, 700), 324);
 assert.strictEqual(tacjpPopupTop(400, 420, 520, 0, 700), 0);
+
+// Selection: popup opens with nothing selected (-1); first ArrowDown
+// selects index 0; ArrowUp with no selection does nothing; up from
+// the first candidate returns to no selection; down past the last
+// wraps to the first. Tab/Enter confirm only when selection >= 0
+// (enforced in the keydown handler), so with -1 they keep their
+// normal behavior instead of confirming a candidate.
+assert.strictEqual(tacjpMoveSelection(-1, 1, 20), 0);
+assert.strictEqual(tacjpMoveSelection(0, 1, 20), 1);
+assert.strictEqual(tacjpMoveSelection(19, 1, 20), 0);
+assert.strictEqual(tacjpMoveSelection(-1, -1, 20), -1);
+assert.strictEqual(tacjpMoveSelection(0, -1, 20), -1);
+assert.strictEqual(tacjpMoveSelection(5, -1, 20), 4);
+assert.strictEqual(tacjpMoveSelection(-1, 1, 0), -1);
 
 // Count formatting
 assert.strictEqual(tacjpFormatCount(999), "999");
