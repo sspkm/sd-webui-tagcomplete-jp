@@ -187,6 +187,18 @@ function tacjpPopupTop(caretTop, caretBottom, popupHeight, viewTop, viewBottom) 
         ? below : Math.max(viewTop, above);
 }
 
+// Candidate selection movement. -1 means "nothing selected" (the
+// state right after the popup opens): ArrowDown selects the first
+// candidate, ArrowUp does nothing. Moving down past the last
+// candidate wraps to the first; moving up from the first returns to
+// no selection. Tab/Enter only confirm when selection >= 0, so with
+// no selection they keep their normal textarea behavior.
+function tacjpMoveSelection(selected, delta, count) {
+    if (count <= 0) return -1;
+    if (delta > 0) return selected < 0 ? 0 : (selected + 1) % count;
+    return selected <= 0 ? -1 : selected - 1;
+}
+
 function tacjpFormatCount(n) {
     if (n >= 1e6) return (n / 1e6).toFixed(1).replace(/\.0$/, "") + "M";
     if (n >= 1e3) return (n / 1e3).toFixed(1).replace(/\.0$/, "") + "k";
@@ -197,7 +209,7 @@ if (typeof module !== "undefined" && module.exports) {
     module.exports = {
         tacjpParseTSV, tacjpSearch, tacjpScore, tacjpCurrentToken,
         tacjpInsert, tacjpFormatTag, tacjpFormatCount, tacjpIsJapanese,
-        tacjpPopupTop,
+        tacjpPopupTop, tacjpMoveSelection,
         TACJP_CATEGORY,
     };
 }
@@ -212,7 +224,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
         textarea: null,
         token: null,
         candidates: [],
-        selected: 0,
+        selected: -1, // -1 = nothing selected when the popup opens
         composing: false,
         debounce: null,
     };
@@ -297,6 +309,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     function hidePopup() {
         if (state.popup) state.popup.style.display = "none";
         state.candidates = [];
+        state.selected = -1;
         state.token = null;
     }
 
@@ -385,7 +398,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
             state.textarea = textarea;
             state.token = token;
             state.candidates = candidates;
-            state.selected = 0;
+            state.selected = -1; // reset to no selection on new query
             renderPopup();
         });
     }
@@ -414,14 +427,19 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
             if (!state.candidates.length || state.textarea !== textarea) return;
             if (e.key === "ArrowDown") {
                 e.preventDefault();
-                state.selected = (state.selected + 1) % state.candidates.length;
+                state.selected = tacjpMoveSelection(
+                    state.selected, 1, state.candidates.length);
                 renderPopup();
             } else if (e.key === "ArrowUp") {
+                if (state.selected < 0) return; // nothing to move from
                 e.preventDefault();
-                state.selected = (state.selected - 1 + state.candidates.length)
-                    % state.candidates.length;
+                state.selected = tacjpMoveSelection(
+                    state.selected, -1, state.candidates.length);
                 renderPopup();
             } else if (e.key === "Tab" || e.key === "Enter") {
+                // No selection: don't confirm, keep normal key behavior
+                // (Enter = newline, Tab = focus move).
+                if (state.selected < 0) return;
                 e.preventDefault();
                 accept(state.selected);
             } else if (e.key === "Escape") {
