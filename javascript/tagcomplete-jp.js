@@ -100,17 +100,34 @@ function tacjpCurrentToken(text, cursor) {
     const token = before.slice(start);
     if (!token || token.trim() !== token) return null;
     if (/[<>:|]/.test(token)) return null; // <lora:...>, weights, BREAK etc.
-    // end of token: up to next comma/newline/closing bracket/colon,
-    // skipping escaped characters \( \) etc. of an inserted tag
+    // End of token: up to the next comma/newline/closing bracket/colon
+    // or whitespace, skipping escaped characters \( \) etc. of an
+    // inserted tag. Stopping at whitespace matters when a new tag is
+    // typed in front of an existing one without a comma between them
+    // ("elf, smi dirndl"): scanning past the space would swallow the
+    // following tag into the replaced range and delete it.
     let end = cursor;
-    while (end < text.length && !/[,\n)\]:]/.test(text[end])) {
+    while (end < text.length && !/[,\n)\]: \t]/.test(text[end])) {
         end += text[end] === "\\" ? 2 : 1;
     }
     if (end > text.length) end = text.length;
-    // don't swallow trailing spaces into the replaced range
-    let trimmedEnd = end;
-    while (trimmedEnd > cursor && text[trimmedEnd - 1] === " ") trimmedEnd--;
-    return { start, end: trimmedEnd, text: token };
+    // Exception: re-editing a multi-word inserted tag whose remainder
+    // contains escapes ("hatsune miku| \(vocaloid\)") — the escaped
+    // part belongs to the same tag, so extend to the segment end.
+    // Only when the part before the cursor is already multi-word, so
+    // a following escaped tag is never swallowed.
+    if (token.includes(" ") || token.includes("\\")) {
+        let segEnd = end;
+        while (segEnd < text.length && !/[,\n)\]:]/.test(text[segEnd])) {
+            segEnd += text[segEnd] === "\\" ? 2 : 1;
+        }
+        if (segEnd > text.length) segEnd = text.length;
+        if (text.slice(end, segEnd).includes("\\")) {
+            end = segEnd;
+            while (end > cursor && text[end - 1] === " ") end--;
+        }
+    }
+    return { start, end, text: token };
 }
 
 // Format a raw tag name for insertion into the prompt.
@@ -147,7 +164,11 @@ function tacjpInsert(text, token, tag, replaceUnderscore) {
     let suffix = "";
     if (after.trim() === "") {
         suffix = ", ";
-    } else if (!/^\s*[,)\]:]/.test(after)) {
+    } else if (/^\s*[,)\]:\n]/.test(after)) {
+        suffix = "";
+    } else if (/^[ \t]/.test(after)) {
+        suffix = ","; // following tag already has its leading space
+    } else {
         suffix = ", ";
     }
     const newText = text.slice(0, token.start) + inserted + suffix + after;
