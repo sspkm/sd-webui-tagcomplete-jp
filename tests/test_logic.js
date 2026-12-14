@@ -6,6 +6,7 @@ const fs = require("fs");
 const path = require("path");
 const {
     tacjpParseTSV, tacjpSearch, tacjpCurrentToken, tacjpInsert, tacjpFormatCount,
+    tacjpPopupTop,
 } = require("../javascript/tagcomplete-jp.js");
 
 const SAMPLE = [
@@ -60,6 +61,13 @@ r = tacjpInsert("(smi:1.2)", { start: 1, end: 4 }, "smile", false);
 assert.strictEqual(r.text, "(smile:1.2)");
 r = tacjpInsert("long h", { start: 0, end: 6 }, "long_hair", true);
 assert.strictEqual(r.text, "long hair, ");
+
+// Popup placement: below when it fits, flipped above near the bottom,
+// roomier side when neither fits
+assert.strictEqual(tacjpPopupTop(100, 120, 520, 0, 900), 124);
+assert.strictEqual(tacjpPopupTop(700, 720, 520, 0, 900), 176);
+assert.strictEqual(tacjpPopupTop(300, 320, 520, 0, 700), 324);
+assert.strictEqual(tacjpPopupTop(400, 420, 520, 0, 700), 0);
 
 // Count formatting
 assert.strictEqual(tacjpFormatCount(999), "999");

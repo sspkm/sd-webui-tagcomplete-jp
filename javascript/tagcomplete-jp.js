@@ -121,6 +121,18 @@ function tacjpInsert(text, token, tag, replaceUnderscore) {
     return { text: newText, cursor: token.start + inserted.length + suffix.length };
 }
 
+// Vertical popup position (page coordinates): below the caret line if
+// it fits, flipped above when there is not enough room below, and on
+// whichever side has more space when neither side fits fully.
+function tacjpPopupTop(caretTop, caretBottom, popupHeight, viewTop, viewBottom) {
+    const below = caretBottom + 4;
+    if (below + popupHeight <= viewBottom) return below;
+    const above = caretTop - popupHeight - 4;
+    if (above >= viewTop) return above;
+    return (viewBottom - below >= caretTop - viewTop)
+        ? below : Math.max(viewTop, above);
+}
+
 function tacjpFormatCount(n) {
     if (n >= 1e6) return (n / 1e6).toFixed(1).replace(/\.0$/, "") + "M";
     if (n >= 1e3) return (n / 1e3).toFixed(1).replace(/\.0$/, "") + "k";
@@ -130,7 +142,8 @@ function tacjpFormatCount(n) {
 if (typeof module !== "undefined" && module.exports) {
     module.exports = {
         tacjpParseTSV, tacjpSearch, tacjpScore, tacjpCurrentToken,
-        tacjpInsert, tacjpFormatCount, tacjpIsJapanese, TACJP_CATEGORY,
+        tacjpInsert, tacjpFormatCount, tacjpIsJapanese, tacjpPopupTop,
+        TACJP_CATEGORY,
     };
 }
 
@@ -187,7 +200,10 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
         el.id = "tacjp-popup";
         el.style.cssText = [
             "position:absolute", "z-index:10000", "display:none",
-            "min-width:280px", "max-width:520px", "max-height:320px",
+            // 20 rows visible: row = 13px*1.5 line-height + 6px padding
+            // = 25.5px, x20 = 510px, + 8px popup padding + 2px border.
+            "min-width:280px", "max-width:520px",
+            "max-height:min(520px,75vh)", "box-sizing:border-box",
             "overflow-y:auto", "border-radius:6px", "padding:4px",
             "background:var(--background-fill-primary,#1f2937)",
             "border:1px solid var(--border-color-primary,#4b5563)",
@@ -219,7 +235,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
         const y = rect.top + window.scrollY + marker.offsetTop - textarea.scrollTop;
         const lineHeight = parseFloat(style.lineHeight) || 18;
         document.body.removeChild(mirror);
-        return { x, y: y + lineHeight };
+        return { x, y: y + lineHeight, top: y };
     }
 
     function hidePopup() {
@@ -251,7 +267,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
             if (row.jp) {
                 const jpEl = document.createElement("span");
                 jpEl.textContent = row.jp.split("・").slice(0, 3).join("・");
-                jpEl.style.cssText = "opacity:.85;overflow:hidden;text-overflow:ellipsis;margin-left:12px;";
+                jpEl.style.cssText = "color:var(--body-text-color);font-weight:500;overflow:hidden;text-overflow:ellipsis;margin-left:12px;";
                 item.appendChild(jpEl);
             }
             const countEl = document.createElement("span");
@@ -269,9 +285,16 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
             popup.appendChild(item);
         });
         const pos = caretPosition(state.textarea);
-        popup.style.left = pos.x + "px";
-        popup.style.top = pos.y + 4 + "px";
+        popup.style.visibility = "hidden";
         popup.style.display = "block";
+        const maxLeft = window.scrollX + window.innerWidth
+            - popup.offsetWidth - 8;
+        popup.style.left = Math.max(window.scrollX + 4,
+            Math.min(pos.x, maxLeft)) + "px";
+        popup.style.top = tacjpPopupTop(
+            pos.top, pos.y, popup.offsetHeight,
+            window.scrollY, window.scrollY + window.innerHeight) + "px";
+        popup.style.visibility = "visible";
         const selectedEl = popup.children[state.selected];
         if (selectedEl) selectedEl.scrollIntoView({ block: "nearest" });
     }
