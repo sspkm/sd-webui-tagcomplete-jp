@@ -73,6 +73,44 @@ assert.strictEqual(r.text, "long hair, ");
 r = tacjpInsert("miku", { start: 0, end: 4 }, "hatsune_miku_(vocaloid)", true);
 assert.strictEqual(r.text, "hatsune miku \\(vocaloid\\), ");
 
+// Regression: selecting a candidate must not delete the following tag.
+// Token end must not scan past whitespace into the next tag (happens
+// when a new tag is typed in front of an existing one, so there is no
+// comma between the typed token and the following tag).
+function insertAt(text, cursor, tag) {
+    const tok = tacjpCurrentToken(text, cursor);
+    assert.ok(tok, `token at ${cursor} in ${JSON.stringify(text)}`);
+    return tacjpInsert(text, tok, tag, true).text;
+}
+assert.strictEqual(insertAt("smi, cat ears", 3, "smile"), "smile, cat ears");
+assert.strictEqual(
+    insertAt("smile, smi, cat ears", 10, "smile"), "smile, smile, cat ears");
+assert.strictEqual(
+    insertAt("(smi:1.2), cat ears", 4, "smile"), "(smile:1.2), cat ears");
+assert.strictEqual(insertAt("smi cat ears", 3, "smile"), "smile, cat ears");
+assert.strictEqual(
+    insertAt("smi cat ears, 1girl", 3, "smile"), "smile, cat ears, 1girl");
+assert.strictEqual(
+    insertAt("elf, smi dirndl, white background", 8, "smile"),
+    "elf, smile, dirndl, white background");
+assert.strictEqual(insertAt("笑顔, cat ears", 2, "smile"), "smile, cat ears");
+assert.strictEqual(insertAt("笑顔 cat ears", 2, "smile"), "smile, cat ears");
+assert.strictEqual(insertAt("smi,cat ears", 3, "smile"), "smile,cat ears");
+assert.strictEqual(insertAt("smi\ncat ears", 3, "smile"), "smile\ncat ears");
+assert.strictEqual(
+    insertAt("smi, hatsune miku \\(vocaloid\\)", 3, "smile"),
+    "smile, hatsune miku \\(vocaloid\\)");
+assert.strictEqual(
+    insertAt("smi hatsune miku \\(vocaloid\\)", 3, "smile"),
+    "smile, hatsune miku \\(vocaloid\\)");
+// caret in the middle of the typed token: only the token is replaced
+assert.strictEqual(insertAt("smi, cat ears", 2, "smile"), "smile, cat ears");
+assert.strictEqual(insertAt("smi cat ears", 2, "smile"), "smile, cat ears");
+// re-editing a multi-word escaped tag still replaces the whole tag
+assert.strictEqual(
+    insertAt("hatsune miku \\(vocaloid\\), smi", 12, "hatsune_miku_(vocaloid)"),
+    "hatsune miku \\(vocaloid\\), smi");
+
 // Insertion formatting: underscores -> spaces, syntax chars escaped,
 // emoticon/number underscores kept
 assert.strictEqual(tacjpFormatTag("cat_ears", true), "cat ears");
