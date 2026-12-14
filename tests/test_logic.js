@@ -5,8 +5,8 @@ const assert = require("assert");
 const fs = require("fs");
 const path = require("path");
 const {
-    tacjpParseTSV, tacjpSearch, tacjpCurrentToken, tacjpInsert, tacjpFormatCount,
-    tacjpPopupTop,
+    tacjpParseTSV, tacjpSearch, tacjpCurrentToken, tacjpInsert, tacjpFormatTag,
+    tacjpFormatCount, tacjpPopupTop,
 } = require("../javascript/tagcomplete-jp.js");
 
 const SAMPLE = [
@@ -16,11 +16,12 @@ const SAMPLE = [
     "school_uniform\t0\t200000\t学校制服・制服\tseifuku",
     "blue_eyes\t0\t600000\t青い目・青目\t",
     "hatsune_miku\t4\t150000\t初音ミク\tmiku",
+    "hatsune_miku_(vocaloid)\t4\t100000\t初音ミク\t",
     "long_hair\t0\t900000\tロングヘアー・長髪\t",
     "cat_girl\t0\t100000\t猫娘\t",
 ].join("\n");
 const rows = tacjpParseTSV(SAMPLE);
-assert.strictEqual(rows.length, 8);
+assert.strictEqual(rows.length, 9);
 
 // Japanese search
 assert.strictEqual(tacjpSearch(rows, "笑顔")[0].tag, "smile");
@@ -37,6 +38,10 @@ assert.strictEqual(tacjpSearch(rows, "nekomimi")[0].tag, "cat_ears");
 assert.strictEqual(tacjpSearch(rows, "ears")[0].tag, "cat_ears");
 assert.strictEqual(tacjpSearch(rows, "long hair")[0].tag, "long_hair");
 assert.strictEqual(tacjpSearch(rows, "miku")[0].tag, "hatsune_miku");
+// re-editing an inserted (spaced + escaped) tag still finds it
+assert.strictEqual(
+    tacjpSearch(rows, "hatsune miku \\(vocaloid\\)")[0].tag,
+    "hatsune_miku_(vocaloid)");
 assert.deepStrictEqual(tacjpSearch(rows, "zzzz"), []);
 assert.deepStrictEqual(tacjpSearch(rows, "  "), []);
 
@@ -50,6 +55,10 @@ assert.strictEqual(tacjpCurrentToken("<lora:foo", 9), null);
 assert.strictEqual(tacjpCurrentToken("(smile:1.2", 10), null);
 assert.deepStrictEqual(
     tacjpCurrentToken("笑顔", 2), { start: 0, end: 2, text: "笑顔" });
+// escaped parens of an inserted tag are part of the token, not closers
+assert.deepStrictEqual(
+    tacjpCurrentToken("hatsune miku \\(vocaloid\\), smi", 25),
+    { start: 0, end: 25, text: "hatsune miku \\(vocaloid\\)" });
 
 // Insertion
 let r = tacjpInsert("1girl, smi", { start: 7, end: 10 }, "smile", false);
@@ -61,6 +70,27 @@ r = tacjpInsert("(smi:1.2)", { start: 1, end: 4 }, "smile", false);
 assert.strictEqual(r.text, "(smile:1.2)");
 r = tacjpInsert("long h", { start: 0, end: 6 }, "long_hair", true);
 assert.strictEqual(r.text, "long hair, ");
+r = tacjpInsert("miku", { start: 0, end: 4 }, "hatsune_miku_(vocaloid)", true);
+assert.strictEqual(r.text, "hatsune miku \\(vocaloid\\), ");
+
+// Insertion formatting: underscores -> spaces, syntax chars escaped,
+// emoticon/number underscores kept
+assert.strictEqual(tacjpFormatTag("cat_ears", true), "cat ears");
+assert.strictEqual(tacjpFormatTag("cat_ears", false), "cat_ears");
+assert.strictEqual(
+    tacjpFormatTag("hatsune_miku_(vocaloid)", true),
+    "hatsune miku \\(vocaloid\\)");
+assert.strictEqual(
+    tacjpFormatTag("hatsune_miku_(vocaloid)", false),
+    "hatsune_miku_\\(vocaloid\\)");
+assert.strictEqual(
+    tacjpFormatTag("under_night_in-birth_exe:late[st]", true),
+    "under night in-birth exe:late\\[st\\]");
+assert.strictEqual(tacjpFormatTag("^_^", true), "^_^");
+assert.strictEqual(tacjpFormatTag(">_<", true), ">_<");
+assert.strictEqual(tacjpFormatTag("0_0", true), "0_0");
+assert.strictEqual(tacjpFormatTag("2026_01_03", true), "2026_01_03");
+assert.strictEqual(tacjpFormatTag("\\(^o^)/", true), "\\\\\\(^o^\\)/");
 
 // Popup placement: below when it fits, flipped above near the bottom,
 // roomier side when neither fits

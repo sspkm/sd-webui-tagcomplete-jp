@@ -22,8 +22,8 @@ Stable Diffusion WebUI（Forge / Forge Neo / AUTOMATIC1111）用の、**日本�
 - キーボード操作: ↑↓ で選択、Tab / Enter で挿入、Esc で閉じる。マウスクリックでも挿入
 - IME 変換中は候補を出さず、変換確定後に検索（日本語入力を邪魔しません）
 - txt2img / img2img のプロンプト・ネガティブプロンプト欄に対応
-- 挿入時はカンマ区切りや `(tag:1.2)` のような強調構文を壊しません
-- 設定（Settings → Tag Autocomplete JP）: 有効/無効、アンダースコアをスペースに変換して挿入、候補数、検索開始文字数
+- 挿入時はカンマ区切りや `(tag:1.2)` のような強調構文を壊しません。タグ名中の括弧などは自動でエスケープします（例: `hatsune_miku_(vocaloid)` → `hatsune miku \(vocaloid\)`）
+- 設定（Settings → Tag Autocomplete JP）: 有効/無効、アンダースコアをスペースに変換して挿入（デフォルトON。`^_^` のような顔文字の `_` は保持）、候補数、検索開始文字数
 
 ## インストール
 

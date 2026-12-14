@@ -73,7 +73,10 @@ function tacjpSearch(rows, query, limit) {
     const raw = query.trim();
     if (!raw) return [];
     const qJa = tacjpIsJapanese(raw);
-    const q = qJa ? raw : raw.toLowerCase().replace(/\s+/g, "_");
+    // strip escape backslashes so re-editing an inserted tag like
+    // "hatsune miku \(vocaloid\)" still matches the raw tag name
+    const q = qJa ? raw
+        : raw.toLowerCase().replace(/\\/g, "").replace(/\s+/g, "_");
     const matches = [];
     for (const row of rows) {
         // cheap pre-filter before scoring
@@ -97,19 +100,49 @@ function tacjpCurrentToken(text, cursor) {
     const token = before.slice(start);
     if (!token || token.trim() !== token) return null;
     if (/[<>:|]/.test(token)) return null; // <lora:...>, weights, BREAK etc.
-    // end of token: up to next comma/newline/closing bracket/colon
+    // end of token: up to next comma/newline/closing bracket/colon,
+    // skipping escaped characters \( \) etc. of an inserted tag
     let end = cursor;
-    while (end < text.length && !/[,\n)\]:]/.test(text[end])) end++;
+    while (end < text.length && !/[,\n)\]:]/.test(text[end])) {
+        end += text[end] === "\\" ? 2 : 1;
+    }
+    if (end > text.length) end = text.length;
     // don't swallow trailing spaces into the replaced range
     let trimmedEnd = end;
     while (trimmedEnd > cursor && text[trimmedEnd - 1] === " ") trimmedEnd--;
     return { start, end: trimmedEnd, text: token };
 }
 
+// Format a raw tag name for insertion into the prompt.
+// Prompt-syntax characters are escaped so literal parentheses etc. in
+// character/copyright tags survive: hatsune_miku_(vocaloid) ->
+// hatsune miku \(vocaloid\). Word-joining underscores become spaces
+// when replaceUnderscore is on; underscores that are part of emoticons
+// (^_^, >_<, 0_0) or numbers (2026_01_03) are kept, since only an
+// underscore next to a letter, before "(" or after ")" joins words.
+function tacjpFormatTag(tag, replaceUnderscore) {
+    let out = "";
+    for (let i = 0; i < tag.length; i++) {
+        const ch = tag[i];
+        if (ch === "_" && replaceUnderscore) {
+            const prev = tag[i - 1] || "";
+            const next = tag[i + 1] || "";
+            if (/[a-z]/i.test(prev) || /[a-z]/i.test(next)
+                    || next === "(" || prev === ")") {
+                out += " ";
+                continue;
+            }
+        }
+        if ("\\()[]{}".includes(ch)) out += "\\";
+        out += ch;
+    }
+    return out;
+}
+
 // Build the replacement for inserting `tag` over token range.
 // Returns {text, cursor} for the whole textarea value.
 function tacjpInsert(text, token, tag, replaceUnderscore) {
-    const inserted = replaceUnderscore ? tag.replace(/_/g, " ") : tag;
+    const inserted = tacjpFormatTag(tag, replaceUnderscore);
     const after = text.slice(token.end);
     let suffix = "";
     if (after.trim() === "") {
@@ -142,7 +175,8 @@ function tacjpFormatCount(n) {
 if (typeof module !== "undefined" && module.exports) {
     module.exports = {
         tacjpParseTSV, tacjpSearch, tacjpScore, tacjpCurrentToken,
-        tacjpInsert, tacjpFormatCount, tacjpIsJapanese, tacjpPopupTop,
+        tacjpInsert, tacjpFormatTag, tacjpFormatCount, tacjpIsJapanese,
+        tacjpPopupTop,
         TACJP_CATEGORY,
     };
 }
@@ -166,7 +200,8 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
         const o = (typeof opts !== "undefined" && opts) || {};
         return {
             enabled: o["tacjp_enabled"] !== false,
-            replaceUnderscore: o["tacjp_replace_underscore"] === true,
+            // default ON; only an explicit false in settings disables it
+            replaceUnderscore: o["tacjp_replace_underscore"] !== false,
             maxCandidates: parseInt(o["tacjp_max_candidates"], 10) || 20,
             minChars: parseInt(o["tacjp_min_chars"], 10) || 1,
         };
@@ -260,8 +295,9 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
                     : "",
             ].join(";");
             const tagEl = document.createElement("span");
-            tagEl.textContent = cfg.replaceUnderscore
-                ? row.tag.replace(/_/g, " ") : row.tag;
+            // preview as inserted (spaces), but without escape backslashes
+            tagEl.textContent = tacjpFormatTag(row.tag, cfg.replaceUnderscore)
+                .replace(/\\(.)/g, "$1");
             tagEl.style.cssText = `color:${cat.color};font-weight:600;flex:none;`;
             item.appendChild(tagEl);
             if (row.jp) {

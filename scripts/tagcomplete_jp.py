@@ -46,7 +46,7 @@ def on_ui_settings():
     shared.opts.add_option(
         "tacjp_replace_underscore",
         shared.OptionInfo(
-            False,
+            True,
             "Insert tags with spaces instead of underscores",
             section=section,
         ),
