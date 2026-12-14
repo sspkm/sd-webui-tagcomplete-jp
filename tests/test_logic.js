@@ -1,0 +1,90 @@
+// Node unit tests for the pure logic in javascript/tagcomplete-jp.js
+// Run: node tests/test_logic.js
+"use strict";
+const assert = require("assert");
+const fs = require("fs");
+const path = require("path");
+const {
+    tacjpParseTSV, tacjpSearch, tacjpCurrentToken, tacjpInsert, tacjpFormatCount,
+} = require("../javascript/tagcomplete-jp.js");
+
+const SAMPLE = [
+    "smile\t0\t500000\t笑い・笑顔・えがお\tsmiling",
+    "cat_ears\t0\t300000\t猫耳・ねこみみ\tnekomimi",
+    "hairband\t0\t400000\tカチューシャ・猫耳カチューシャ\t",
+    "school_uniform\t0\t200000\t学校制服・制服\tseifuku",
+    "blue_eyes\t0\t600000\t青い目・青目\t",
+    "hatsune_miku\t4\t150000\t初音ミク\tmiku",
+    "long_hair\t0\t900000\tロングヘアー・長髪\t",
+    "cat_girl\t0\t100000\t猫娘\t",
+].join("\n");
+const rows = tacjpParseTSV(SAMPLE);
+assert.strictEqual(rows.length, 8);
+
+// Japanese search
+assert.strictEqual(tacjpSearch(rows, "笑顔")[0].tag, "smile");
+assert.strictEqual(tacjpSearch(rows, "ねこみみ")[0].tag, "cat_ears");
+assert.strictEqual(tacjpSearch(rows, "制服")[0].tag, "school_uniform");
+assert.strictEqual(tacjpSearch(rows, "青目")[0].tag, "blue_eyes");
+assert.strictEqual(tacjpSearch(rows, "初音ミク")[0].tag, "hatsune_miku");
+// 猫耳: exact term on cat_ears beats substring on hairband despite count
+assert.strictEqual(tacjpSearch(rows, "猫耳")[0].tag, "cat_ears");
+
+// English search: prefix, alias, substring, spaces -> underscores
+assert.strictEqual(tacjpSearch(rows, "smi")[0].tag, "smile");
+assert.strictEqual(tacjpSearch(rows, "nekomimi")[0].tag, "cat_ears");
+assert.strictEqual(tacjpSearch(rows, "ears")[0].tag, "cat_ears");
+assert.strictEqual(tacjpSearch(rows, "long hair")[0].tag, "long_hair");
+assert.strictEqual(tacjpSearch(rows, "miku")[0].tag, "hatsune_miku");
+assert.deepStrictEqual(tacjpSearch(rows, "zzzz"), []);
+assert.deepStrictEqual(tacjpSearch(rows, "  "), []);
+
+// Token detection
+assert.deepStrictEqual(
+    tacjpCurrentToken("1girl, smi", 10), { start: 7, end: 10, text: "smi" });
+assert.deepStrictEqual(
+    tacjpCurrentToken("(smi", 4), { start: 1, end: 4, text: "smi" });
+assert.strictEqual(tacjpCurrentToken("1girl, ", 7), null);
+assert.strictEqual(tacjpCurrentToken("<lora:foo", 9), null);
+assert.strictEqual(tacjpCurrentToken("(smile:1.2", 10), null);
+assert.deepStrictEqual(
+    tacjpCurrentToken("笑顔", 2), { start: 0, end: 2, text: "笑顔" });
+
+// Insertion
+let r = tacjpInsert("1girl, smi", { start: 7, end: 10 }, "smile", false);
+assert.strictEqual(r.text, "1girl, smile, ");
+assert.strictEqual(r.cursor, 14);
+r = tacjpInsert("smi, 1girl", { start: 0, end: 3 }, "smile", false);
+assert.strictEqual(r.text, "smile, 1girl");
+r = tacjpInsert("(smi:1.2)", { start: 1, end: 4 }, "smile", false);
+assert.strictEqual(r.text, "(smile:1.2)");
+r = tacjpInsert("long h", { start: 0, end: 6 }, "long_hair", true);
+assert.strictEqual(r.text, "long hair, ");
+
+// Count formatting
+assert.strictEqual(tacjpFormatCount(999), "999");
+assert.strictEqual(tacjpFormatCount(12345), "12.3k");
+assert.strictEqual(tacjpFormatCount(1234567), "1.2M");
+
+// Real dataset, if present: sample queries + search timing
+const dataPath = path.join(__dirname, "..", "data", "tags.tsv");
+if (fs.existsSync(dataPath)) {
+    const real = tacjpParseTSV(fs.readFileSync(dataPath, "utf8"));
+    console.log(`dataset: ${real.length} rows, ` +
+        `${real.filter((x) => x.jp).length} with Japanese names`);
+    const expect = {
+        "笑顔": "smile", "猫耳": "cat_ears", "制服": "school_uniform",
+        "青目": "blue_eyes", "初音ミク": "hatsune_miku",
+        "smi": "smile", "cat ears": "cat_ears",
+    };
+    for (const [q, tag] of Object.entries(expect)) {
+        const top = tacjpSearch(real, q, 5).map((x) => x.tag);
+        console.log(`  ${q} -> ${top.join(", ")}`);
+        assert.ok(top.includes(tag), `${q} should include ${tag}, got ${top}`);
+    }
+    const t0 = Date.now();
+    for (let i = 0; i < 20; i++) tacjpSearch(real, "猫", 20);
+    console.log(`search timing: ${((Date.now() - t0) / 20).toFixed(1)}ms/query`);
+}
+
+console.log("all tests passed");
