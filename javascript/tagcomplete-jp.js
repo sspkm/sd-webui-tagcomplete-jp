@@ -1,0 +1,377 @@
+// sd-webui-tagcomplete-jp: standalone Danbooru tag autocomplete with
+// Japanese + English search. Clean-room implementation (no code copied
+// from a1111-sd-webui-tagcomplete, which is MIT-licensed; see README).
+//
+// Data: data/tags.tsv served by scripts/tagcomplete_jp.py at
+// "tagcomplete-jp/tags.tsv". Columns: tag \t category \t post_count \t
+// japanese names (・-joined) \t aliases (comma-joined).
+"use strict";
+
+/* ---------------- pure logic (unit-tested in Node) ---------------- */
+
+const TACJP_CATEGORY = {
+    0: { name: "general", color: "#4a9eda" },
+    1: { name: "artist", color: "#e06666" },
+    3: { name: "copyright", color: "#b07fd4" },
+    4: { name: "character", color: "#6fbf73" },
+    5: { name: "meta", color: "#e0a458" },
+};
+
+function tacjpParseTSV(text) {
+    const rows = [];
+    for (const line of text.split("\n")) {
+        if (!line) continue;
+        const f = line.split("\t");
+        if (f.length < 3) continue;
+        const tag = f[0];
+        const jp = f[3] || "";
+        const aliases = f[4] || "";
+        rows.push({
+            tag,
+            category: parseInt(f[1], 10) || 0,
+            count: parseInt(f[2], 10) || 0,
+            jp,
+            aliases,
+            // single haystack for one includes() per row per keystroke
+            hay: tag + "\n" + aliases + "\n" + jp,
+        });
+    }
+    return rows;
+}
+
+function tacjpIsJapanese(s) {
+    return /[\u3040-\u30ff\u3400-\u9fff]/.test(s);
+}
+
+// Score a row against a normalized query; -1 = no match.
+// Higher is better. Exact/prefix matches beat substring; a Japanese
+// exact term beats everything for Japanese queries.
+function tacjpScore(row, q, qJa) {
+    if (qJa) {
+        if (!row.jp.includes(q)) return -1;
+        const terms = row.jp.split("・");
+        if (terms[0] === q) return 100;
+        if (terms.includes(q)) return 90;
+        if (terms.some((t) => t.startsWith(q))) return 80;
+        return 50;
+    }
+    if (row.tag === q) return 100;
+    if (row.tag.startsWith(q)) return 90;
+    if (row.aliases) {
+        const aliases = row.aliases.split(",");
+        if (aliases.includes(q)) return 85;
+        if (aliases.some((a) => a.startsWith(q))) return 75;
+    }
+    // word-boundary substring in tag, e.g. "ears" in "cat_ears"
+    if (row.tag.includes("_" + q) || row.tag.includes("(" + q)) return 60;
+    if (row.tag.includes(q)) return 40;
+    if (row.aliases && row.aliases.includes(q)) return 30;
+    return -1;
+}
+
+function tacjpSearch(rows, query, limit) {
+    const raw = query.trim();
+    if (!raw) return [];
+    const qJa = tacjpIsJapanese(raw);
+    const q = qJa ? raw : raw.toLowerCase().replace(/\s+/g, "_");
+    const matches = [];
+    for (const row of rows) {
+        // cheap pre-filter before scoring
+        if (!row.hay.includes(q)) continue;
+        const score = tacjpScore(row, q, qJa);
+        if (score >= 0) matches.push({ row, score });
+    }
+    matches.sort((a, b) => b.score - a.score || b.row.count - a.row.count);
+    return matches.slice(0, limit || 20).map((m) => m.row);
+}
+
+// Find the tag token being typed at the cursor. Returns
+// {start, end, text} (range to replace) or null when completion should
+// not trigger (inside <lora:...>, weight value, empty token, ...).
+function tacjpCurrentToken(text, cursor) {
+    const before = text.slice(0, cursor);
+    // token starts after the last comma or newline
+    let start = Math.max(before.lastIndexOf(","), before.lastIndexOf("\n")) + 1;
+    // skip leading spaces and opening brackets of (tag:1.2) / [tag]
+    while (start < cursor && /[\s(\[]/.test(text[start])) start++;
+    const token = before.slice(start);
+    if (!token || token.trim() !== token) return null;
+    if (/[<>:|]/.test(token)) return null; // <lora:...>, weights, BREAK etc.
+    // end of token: up to next comma/newline/closing bracket/colon
+    let end = cursor;
+    while (end < text.length && !/[,\n)\]:]/.test(text[end])) end++;
+    // don't swallow trailing spaces into the replaced range
+    let trimmedEnd = end;
+    while (trimmedEnd > cursor && text[trimmedEnd - 1] === " ") trimmedEnd--;
+    return { start, end: trimmedEnd, text: token };
+}
+
+// Build the replacement for inserting `tag` over token range.
+// Returns {text, cursor} for the whole textarea value.
+function tacjpInsert(text, token, tag, replaceUnderscore) {
+    const inserted = replaceUnderscore ? tag.replace(/_/g, " ") : tag;
+    const after = text.slice(token.end);
+    let suffix = "";
+    if (after.trim() === "") {
+        suffix = ", ";
+    } else if (!/^\s*[,)\]:]/.test(after)) {
+        suffix = ", ";
+    }
+    const newText = text.slice(0, token.start) + inserted + suffix + after;
+    return { text: newText, cursor: token.start + inserted.length + suffix.length };
+}
+
+function tacjpFormatCount(n) {
+    if (n >= 1e6) return (n / 1e6).toFixed(1).replace(/\.0$/, "") + "M";
+    if (n >= 1e3) return (n / 1e3).toFixed(1).replace(/\.0$/, "") + "k";
+    return String(n);
+}
+
+if (typeof module !== "undefined" && module.exports) {
+    module.exports = {
+        tacjpParseTSV, tacjpSearch, tacjpScore, tacjpCurrentToken,
+        tacjpInsert, tacjpFormatCount, tacjpIsJapanese, TACJP_CATEGORY,
+    };
+}
+
+/* ---------------- browser UI ---------------- */
+
+if (typeof window !== "undefined" && typeof document !== "undefined") {
+    const state = {
+        rows: null,
+        loading: null,
+        popup: null,
+        textarea: null,
+        token: null,
+        candidates: [],
+        selected: 0,
+        composing: false,
+        debounce: null,
+    };
+
+    function settings() {
+        const o = (typeof opts !== "undefined" && opts) || {};
+        return {
+            enabled: o["tacjp_enabled"] !== false,
+            replaceUnderscore: o["tacjp_replace_underscore"] === true,
+            maxCandidates: parseInt(o["tacjp_max_candidates"], 10) || 20,
+            minChars: parseInt(o["tacjp_min_chars"], 10) || 1,
+        };
+    }
+
+    function loadData() {
+        if (state.rows) return Promise.resolve(state.rows);
+        if (!state.loading) {
+            state.loading = fetch("tagcomplete-jp/tags.tsv")
+                .then((r) => {
+                    if (!r.ok) throw new Error("HTTP " + r.status);
+                    return r.text();
+                })
+                .then((text) => {
+                    state.rows = tacjpParseTSV(text);
+                    console.log(`[tagcomplete-jp] loaded ${state.rows.length} tags`);
+                    return state.rows;
+                })
+                .catch((e) => {
+                    console.error("[tagcomplete-jp] failed to load tag data", e);
+                    state.loading = null;
+                    return [];
+                });
+        }
+        return state.loading;
+    }
+
+    function ensurePopup() {
+        if (state.popup) return state.popup;
+        const el = document.createElement("div");
+        el.id = "tacjp-popup";
+        el.style.cssText = [
+            "position:absolute", "z-index:10000", "display:none",
+            "min-width:280px", "max-width:520px", "max-height:320px",
+            "overflow-y:auto", "border-radius:6px", "padding:4px",
+            "background:var(--background-fill-primary,#1f2937)",
+            "border:1px solid var(--border-color-primary,#4b5563)",
+            "box-shadow:0 8px 24px rgba(0,0,0,.45)",
+            "font-size:13px", "line-height:1.5",
+        ].join(";");
+        document.body.appendChild(el);
+        state.popup = el;
+        return el;
+    }
+
+    // Caret coordinates via a mirror div (standard technique).
+    function caretPosition(textarea) {
+        const rect = textarea.getBoundingClientRect();
+        const style = getComputedStyle(textarea);
+        const mirror = document.createElement("div");
+        const props = ["fontFamily", "fontSize", "fontWeight", "lineHeight",
+            "letterSpacing", "paddingTop", "paddingRight", "paddingBottom",
+            "paddingLeft", "borderTopWidth", "borderLeftWidth", "boxSizing"];
+        for (const p of props) mirror.style[p] = style[p];
+        mirror.style.cssText += ";position:absolute;visibility:hidden;white-space:pre-wrap;word-wrap:break-word;overflow:hidden;";
+        mirror.style.width = rect.width + "px";
+        mirror.textContent = textarea.value.slice(0, textarea.selectionStart);
+        const marker = document.createElement("span");
+        marker.textContent = "\u200b";
+        mirror.appendChild(marker);
+        document.body.appendChild(mirror);
+        const x = rect.left + window.scrollX + marker.offsetLeft - textarea.scrollLeft;
+        const y = rect.top + window.scrollY + marker.offsetTop - textarea.scrollTop;
+        const lineHeight = parseFloat(style.lineHeight) || 18;
+        document.body.removeChild(mirror);
+        return { x, y: y + lineHeight };
+    }
+
+    function hidePopup() {
+        if (state.popup) state.popup.style.display = "none";
+        state.candidates = [];
+        state.token = null;
+    }
+
+    function renderPopup() {
+        const popup = ensurePopup();
+        const cfg = settings();
+        popup.innerHTML = "";
+        state.candidates.forEach((row, i) => {
+            const cat = TACJP_CATEGORY[row.category] || TACJP_CATEGORY[0];
+            const item = document.createElement("div");
+            item.style.cssText = [
+                "display:flex", "gap:8px", "align-items:baseline",
+                "padding:3px 8px", "border-radius:4px", "cursor:pointer",
+                "white-space:nowrap", "overflow:hidden",
+                i === state.selected
+                    ? "background:var(--background-fill-secondary,#374151)"
+                    : "",
+            ].join(";");
+            const tagEl = document.createElement("span");
+            tagEl.textContent = cfg.replaceUnderscore
+                ? row.tag.replace(/_/g, " ") : row.tag;
+            tagEl.style.cssText = `color:${cat.color};font-weight:600;flex:none;`;
+            item.appendChild(tagEl);
+            if (row.jp) {
+                const jpEl = document.createElement("span");
+                jpEl.textContent = row.jp.split("・").slice(0, 3).join("・");
+                jpEl.style.cssText = "opacity:.85;overflow:hidden;text-overflow:ellipsis;";
+                item.appendChild(jpEl);
+            }
+            const countEl = document.createElement("span");
+            countEl.textContent = tacjpFormatCount(row.count);
+            countEl.style.cssText = "margin-left:auto;opacity:.55;flex:none;font-size:11px;";
+            item.appendChild(countEl);
+            item.addEventListener("mousedown", (e) => {
+                e.preventDefault(); // keep textarea focus
+                accept(i);
+            });
+            item.addEventListener("mouseenter", () => {
+                state.selected = i;
+                renderPopup();
+            });
+            popup.appendChild(item);
+        });
+        const pos = caretPosition(state.textarea);
+        popup.style.left = pos.x + "px";
+        popup.style.top = pos.y + 4 + "px";
+        popup.style.display = "block";
+        const selectedEl = popup.children[state.selected];
+        if (selectedEl) selectedEl.scrollIntoView({ block: "nearest" });
+    }
+
+    function accept(index) {
+        const row = state.candidates[index];
+        const textarea = state.textarea;
+        if (!row || !textarea || !state.token) return;
+        const result = tacjpInsert(
+            textarea.value, state.token, row.tag, settings().replaceUnderscore);
+        textarea.value = result.text;
+        textarea.selectionStart = textarea.selectionEnd = result.cursor;
+        hidePopup();
+        textarea.focus();
+        // let Gradio/other extensions notice the change
+        textarea.dispatchEvent(new Event("input", { bubbles: true }));
+    }
+
+    function update(textarea) {
+        const cfg = settings();
+        if (!cfg.enabled || state.composing) return hidePopup();
+        const token = tacjpCurrentToken(textarea.value, textarea.selectionStart);
+        if (!token || token.text.length < cfg.minChars) return hidePopup();
+        loadData().then((rows) => {
+            // textarea may have changed while data was loading
+            if (document.activeElement !== textarea) return;
+            const current = tacjpCurrentToken(textarea.value, textarea.selectionStart);
+            if (!current || current.text !== token.text) return;
+            const candidates = tacjpSearch(rows, token.text, cfg.maxCandidates);
+            if (!candidates.length) return hidePopup();
+            state.textarea = textarea;
+            state.token = token;
+            state.candidates = candidates;
+            state.selected = 0;
+            renderPopup();
+        });
+    }
+
+    function scheduleUpdate(textarea) {
+        clearTimeout(state.debounce);
+        state.debounce = setTimeout(() => update(textarea), 30);
+    }
+
+    function attach(textarea) {
+        if (textarea.dataset.tacjpAttached) return;
+        textarea.dataset.tacjpAttached = "1";
+        textarea.addEventListener("input", () => {
+            if (!state.composing) scheduleUpdate(textarea);
+        });
+        textarea.addEventListener("compositionstart", () => {
+            state.composing = true;
+            hidePopup();
+        });
+        textarea.addEventListener("compositionend", () => {
+            state.composing = false;
+            scheduleUpdate(textarea);
+        });
+        textarea.addEventListener("keydown", (e) => {
+            if (state.composing || e.isComposing || e.keyCode === 229) return;
+            if (!state.candidates.length || state.textarea !== textarea) return;
+            if (e.key === "ArrowDown") {
+                e.preventDefault();
+                state.selected = (state.selected + 1) % state.candidates.length;
+                renderPopup();
+            } else if (e.key === "ArrowUp") {
+                e.preventDefault();
+                state.selected = (state.selected - 1 + state.candidates.length)
+                    % state.candidates.length;
+                renderPopup();
+            } else if (e.key === "Tab" || e.key === "Enter") {
+                e.preventDefault();
+                accept(state.selected);
+            } else if (e.key === "Escape") {
+                e.preventDefault();
+                hidePopup();
+            }
+        });
+        textarea.addEventListener("blur", () => setTimeout(hidePopup, 150));
+        textarea.addEventListener("click", () => scheduleUpdate(textarea));
+    }
+
+    function scan() {
+        // txt2img/img2img prompt + negative prompt, plus any other
+        // prompt-like textarea other extensions may add.
+        const selectors = [
+            "#txt2img_prompt textarea", "#txt2img_neg_prompt textarea",
+            "#img2img_prompt textarea", "#img2img_neg_prompt textarea",
+            "textarea[id*='prompt']",
+        ];
+        document.querySelectorAll(selectors.join(",")).forEach(attach);
+    }
+
+    if (typeof onUiLoaded === "function") {
+        onUiLoaded(() => { scan(); loadData(); });
+    }
+    // Gradio re-renders tabs lazily; keep scanning for new textareas.
+    let scanTimer = null;
+    new MutationObserver(() => {
+        clearTimeout(scanTimer);
+        scanTimer = setTimeout(scan, 300);
+    }).observe(document.documentElement, { childList: true, subtree: true });
+    document.addEventListener("DOMContentLoaded", scan);
+}
