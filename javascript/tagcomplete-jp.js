@@ -251,7 +251,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
             if (row.jp) {
                 const jpEl = document.createElement("span");
                 jpEl.textContent = row.jp.split("・").slice(0, 3).join("・");
-                jpEl.style.cssText = "opacity:.85;overflow:hidden;text-overflow:ellipsis;";
+                jpEl.style.cssText = "opacity:.85;overflow:hidden;text-overflow:ellipsis;margin-left:12px;";
                 item.appendChild(jpEl);
             }
             const countEl = document.createElement("span");
