@@ -26,10 +26,13 @@ function tacjpParseTSV(text) {
         const tag = f[0];
         const jp = f[3] || "";
         const aliases = f[4] || "";
+        const count = parseInt(f[2], 10) || 0;
         rows.push({
             tag,
             category: parseInt(f[1], 10) || 0,
-            count: parseInt(f[2], 10) || 0,
+            count,
+            // popularity term for English ranking, precomputed once
+            pop: 5 * Math.log10(1 + count),
             jp,
             aliases,
             // single haystack for one includes() per row per keystroke
@@ -44,8 +47,19 @@ function tacjpIsJapanese(s) {
 }
 
 // Score a row against a normalized query; -1 = no match.
-// Higher is better. Exact/prefix matches beat substring; a Japanese
-// exact term beats everything for Japanese queries.
+// Higher is better. A Japanese exact term beats everything for
+// Japanese queries (unchanged tiers, no popularity term).
+//
+// English search matches anywhere in the tag (like the original
+// tagcomplete), staged by match quality: exact > prefix > alias
+// exact > word-boundary (after _ / - / (), e.g. "female" in
+// "mature_female") > alias prefix > substring > alias substring.
+// The tier gaps are deliberately small and tacjpSearch adds a
+// popularity term (5*log10(post count), precomputed as row.pop)
+// plus the usage boost, so a very popular word-boundary match such
+// as mature_female still surfaces for "female" instead of being
+// buried under every female_* prefix match, while prefix matches
+// generally stay above partial matches of similar popularity.
 function tacjpScore(row, q, qJa) {
     if (qJa) {
         if (!row.jp.includes(q)) return -1;
@@ -56,16 +70,16 @@ function tacjpScore(row, q, qJa) {
         return 50;
     }
     if (row.tag === q) return 100;
-    if (row.tag.startsWith(q)) return 90;
-    if (row.aliases) {
-        const aliases = row.aliases.split(",");
-        if (aliases.includes(q)) return 85;
-        if (aliases.some((a) => a.startsWith(q))) return 75;
-    }
-    // word-boundary substring in tag, e.g. "ears" in "cat_ears"
-    if (row.tag.includes("_" + q) || row.tag.includes("(" + q)) return 60;
-    if (row.tag.includes(q)) return 40;
-    if (row.aliases && row.aliases.includes(q)) return 30;
+    if (row.tag.startsWith(q)) return 34;
+    const aliases = row.aliases ? row.aliases.split(",") : null;
+    if (aliases && aliases.includes(q)) return 30;
+    // word-boundary substring in tag, e.g. "ears" in "cat_ears",
+    // "female" in "mature_female" / "dark-skinned_female"
+    if (row.tag.includes("_" + q) || row.tag.includes("-" + q)
+            || row.tag.includes("(" + q)) return 28;
+    if (aliases && aliases.some((a) => a.startsWith(q))) return 24;
+    if (row.tag.includes(q)) return 18;
+    if (row.aliases && row.aliases.includes(q)) return 12;
     return -1;
 }
 
@@ -106,10 +120,10 @@ function tacjpPruneUsage(usage, maxEntries) {
     return usage;
 }
 
-// Ranking boost from usage count. Logarithmic and capped, so it
-// reorders tags of similar match quality (and lets a well-used tag
-// climb about one match tier) without letting a weak substring match
-// beat an exact match. Score tiers are 10-20 points apart:
+// Ranking boost from usage count. Logarithmic and capped, so a
+// well-used tag climbs above same-tier and somewhat better-tier
+// matches (English tiers are a few points apart; see tacjpScore)
+// without letting a weak substring match beat an exact match:
 // 1 use = +1.5, 9 uses = +5, 99 uses = +10, cap +12.
 function tacjpUsageBoost(usageCount) {
     if (!usageCount || usageCount <= 0) return 0;
@@ -130,9 +144,14 @@ function tacjpSearch(rows, query, limit, usage) {
         if (!row.hay.includes(q)) continue;
         const score = tacjpScore(row, q, qJa);
         if (score < 0) continue;
-        // usage lookup only for actual matches, to keep search fast
+        // usage lookup only for actual matches, to keep search fast.
+        // Popularity term is English-only; Japanese ranking is as before.
         const used = usage ? (usage[row.tag] || 0) : 0;
-        matches.push({ row, score: score + tacjpUsageBoost(used), used });
+        matches.push({
+            row,
+            score: score + (qJa ? 0 : row.pop) + tacjpUsageBoost(used),
+            used,
+        });
     }
     matches.sort((a, b) => b.score - a.score
         || b.used - a.used

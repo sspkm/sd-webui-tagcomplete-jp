@@ -44,6 +44,32 @@ assert.strictEqual(tacjpSearch(rows, "miku")[0].tag, "hatsune_miku");
 assert.strictEqual(
     tacjpSearch(rows, "hatsune miku \\(vocaloid\\)")[0].tag,
     "hatsune_miku_(vocaloid)");
+// English partial (anywhere) match, staged by match quality:
+// prefix > word-boundary (after _) > plain substring, at equal counts
+const partial = tacjpParseTSV([
+    "female_pubic_hair\t0\t100000\t\t",
+    "mature_female\t0\t100000\t\t",
+    "xfemalex\t0\t100000\t\t",
+    "dark-skinned_female\t0\t100000\t\t",
+].join("\n"));
+const femaleHits = tacjpSearch(partial, "female", 20).map((x) => x.tag);
+assert.ok(femaleHits.includes("female_pubic_hair"));
+assert.ok(femaleHits.includes("mature_female"));
+assert.strictEqual(femaleHits[0], "female_pubic_hair"); // prefix on top
+assert.ok(femaleHits.indexOf("mature_female")
+    < femaleHits.indexOf("xfemalex")); // boundary above substring
+assert.ok(femaleHits.includes("dark-skinned_female")); // hyphen boundary
+// a popular word-boundary match surfaces over obscure prefix matches,
+// and a frequently used one climbs further with the usage boost
+const buried = tacjpParseTSV([
+    "female_obscure_a\t0\t100\t\t",
+    "female_obscure_b\t0\t100\t\t",
+    "mature_female\t0\t52648\t\t",
+].join("\n"));
+assert.strictEqual(tacjpSearch(buried, "female")[0].tag, "mature_female");
+assert.strictEqual(
+    tacjpSearch(buried, "female", 20, { female_obscure_a: 99 })[0].tag,
+    "female_obscure_a");
 assert.deepStrictEqual(tacjpSearch(rows, "zzzz"), []);
 assert.deepStrictEqual(tacjpSearch(rows, "  "), []);
 
@@ -211,9 +237,20 @@ if (fs.existsSync(dataPath)) {
         console.log(`  ${q} -> ${top.join(", ")}`);
         assert.ok(top.includes(tag), `${q} should include ${tag}, got ${top}`);
     }
+    // anywhere match on real data: both the prefix match and the
+    // popular word-boundary match appear in the top 20 for "female"
+    const femaleReal = tacjpSearch(real, "female", 20).map((x) => x.tag);
+    console.log(`  female -> ${femaleReal.join(", ")}`);
+    assert.ok(femaleReal.includes("female_pubic_hair"));
+    assert.ok(femaleReal.includes("mature_female"));
+    assert.ok(femaleReal.indexOf("female_pubic_hair")
+        < femaleReal.indexOf("mature_female"));
     const t0 = Date.now();
     for (let i = 0; i < 20; i++) tacjpSearch(real, "猫", 20);
     console.log(`search timing: ${((Date.now() - t0) / 20).toFixed(1)}ms/query`);
+    const t1 = Date.now();
+    for (let i = 0; i < 20; i++) tacjpSearch(real, "female", 20, { mature_female: 10 });
+    console.log(`search timing (en partial+usage): ${((Date.now() - t1) / 20).toFixed(1)}ms/query`);
 }
 
 console.log("all tests passed");
