@@ -52,6 +52,14 @@ def on_ui_settings():
         ),
     )
     shared.opts.add_option(
+        "tacjp_usage_boost",
+        shared.OptionInfo(
+            True,
+            "Boost frequently used tags (✨ mark, stored in browser localStorage)",
+            section=section,
+        ),
+    )
+    shared.opts.add_option(
         "tacjp_max_candidates",
         shared.OptionInfo(
             20, "Maximum number of candidates", gr.Slider,

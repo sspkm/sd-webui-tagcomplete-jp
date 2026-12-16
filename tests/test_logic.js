@@ -7,6 +7,8 @@ const path = require("path");
 const {
     tacjpParseTSV, tacjpSearch, tacjpCurrentToken, tacjpInsert, tacjpFormatTag,
     tacjpFormatCount, tacjpPopupTop, tacjpMoveSelection,
+    tacjpParseUsage, tacjpRecordUsage, tacjpPruneUsage, tacjpUsageBoost,
+    TACJP_FREQUENT_MIN,
 } = require("../javascript/tagcomplete-jp.js");
 
 const SAMPLE = [
@@ -150,6 +152,43 @@ assert.strictEqual(tacjpMoveSelection(-1, -1, 20), -1);
 assert.strictEqual(tacjpMoveSelection(0, -1, 20), -1);
 assert.strictEqual(tacjpMoveSelection(5, -1, 20), 4);
 assert.strictEqual(tacjpMoveSelection(-1, 1, 0), -1);
+
+// Usage history: parse/record/prune, boost curve, ranking effect
+assert.deepStrictEqual(tacjpParseUsage(null), {});
+assert.deepStrictEqual(tacjpParseUsage("not json"), {});
+assert.deepStrictEqual(tacjpParseUsage("[1,2]"), {});
+assert.deepStrictEqual(
+    tacjpParseUsage('{"smile":3,"cat_ears":"2","bad":0,"neg":-1}'),
+    { smile: 3, cat_ears: 2 });
+const usage = {};
+assert.strictEqual(tacjpRecordUsage(usage, "smile"), 1);
+assert.strictEqual(tacjpRecordUsage(usage, "smile"), 2);
+assert.strictEqual(usage.smile, 2);
+const many = { a: 1, b: 5, c: 3, d: 2 };
+tacjpPruneUsage(many, 2);
+assert.deepStrictEqual(many, { b: 5, c: 3 });
+// boost: logarithmic, capped below two match tiers
+assert.strictEqual(tacjpUsageBoost(0), 0);
+assert.ok(tacjpUsageBoost(1) > 0 && tacjpUsageBoost(1) < 2);
+assert.ok(tacjpUsageBoost(9) > tacjpUsageBoost(1));
+assert.strictEqual(tacjpUsageBoost(100000), 12);
+assert.ok(TACJP_FREQUENT_MIN >= 2);
+// same match tier: well-used tag climbs above higher post count
+assert.strictEqual(tacjpSearch(rows, "cat")[0].tag, "cat_ears");
+assert.strictEqual(
+    tacjpSearch(rows, "cat", 20, { cat_girl: 50 })[0].tag, "cat_girl");
+// Japanese search too: 制服 exact-term school_uniform stays, but a
+// heavily used substring match can climb within reach
+assert.strictEqual(
+    tacjpSearch(rows, "猫", 20, { cat_girl: 99 })[0].tag, "cat_girl");
+// exact match still beats a heavily used weaker match
+assert.strictEqual(
+    tacjpSearch(rows, "smile", 20, { cat_ears: 9999 })[0].tag, "smile");
+// usage count is attached to results for the ✨ mark; rows untouched
+const withUsage = tacjpSearch(rows, "cat", 20, { cat_girl: 7 });
+assert.strictEqual(withUsage[0].usage, 7);
+assert.strictEqual(rows.find((x) => x.tag === "cat_girl").usage, undefined);
+assert.strictEqual(tacjpSearch(rows, "cat")[0].usage, 0);
 
 // Count formatting
 assert.strictEqual(tacjpFormatCount(999), "999");

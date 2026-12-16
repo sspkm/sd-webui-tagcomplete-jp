@@ -69,7 +69,54 @@ function tacjpScore(row, q, qJa) {
     return -1;
 }
 
-function tacjpSearch(rows, query, limit) {
+// Usage history (how often each tag was picked from the candidates),
+// kept in the browser's localStorage. Frequently used tags get a
+// small ranking boost and a ✨ mark, like a1111-sd-webui-tagcomplete.
+const TACJP_USAGE_KEY = "tacjp-usage-v1";
+const TACJP_FREQUENT_MIN = 3; // uses before the ✨ mark appears
+const TACJP_USAGE_MAX_ENTRIES = 2000;
+
+function tacjpParseUsage(text) {
+    try {
+        const obj = JSON.parse(text || "{}");
+        if (!obj || typeof obj !== "object" || Array.isArray(obj)) return {};
+        const usage = {};
+        for (const [tag, n] of Object.entries(obj)) {
+            const count = parseInt(n, 10);
+            if (count > 0) usage[tag] = count;
+        }
+        return usage;
+    } catch (e) {
+        return {};
+    }
+}
+
+function tacjpRecordUsage(usage, tag) {
+    usage[tag] = (usage[tag] || 0) + 1;
+    return usage[tag];
+}
+
+// Keep only the most-used entries so localStorage cannot grow forever.
+function tacjpPruneUsage(usage, maxEntries) {
+    const limit = maxEntries || TACJP_USAGE_MAX_ENTRIES;
+    const tags = Object.keys(usage);
+    if (tags.length <= limit) return usage;
+    tags.sort((a, b) => usage[b] - usage[a]);
+    for (const tag of tags.slice(limit)) delete usage[tag];
+    return usage;
+}
+
+// Ranking boost from usage count. Logarithmic and capped, so it
+// reorders tags of similar match quality (and lets a well-used tag
+// climb about one match tier) without letting a weak substring match
+// beat an exact match. Score tiers are 10-20 points apart:
+// 1 use = +1.5, 9 uses = +5, 99 uses = +10, cap +12.
+function tacjpUsageBoost(usageCount) {
+    if (!usageCount || usageCount <= 0) return 0;
+    return Math.min(12, 5 * Math.log10(1 + usageCount));
+}
+
+function tacjpSearch(rows, query, limit, usage) {
     const raw = query.trim();
     if (!raw) return [];
     const qJa = tacjpIsJapanese(raw);
@@ -82,10 +129,16 @@ function tacjpSearch(rows, query, limit) {
         // cheap pre-filter before scoring
         if (!row.hay.includes(q)) continue;
         const score = tacjpScore(row, q, qJa);
-        if (score >= 0) matches.push({ row, score });
+        if (score < 0) continue;
+        // usage lookup only for actual matches, to keep search fast
+        const used = usage ? (usage[row.tag] || 0) : 0;
+        matches.push({ row, score: score + tacjpUsageBoost(used), used });
     }
-    matches.sort((a, b) => b.score - a.score || b.row.count - a.row.count);
-    return matches.slice(0, limit || 20).map((m) => m.row);
+    matches.sort((a, b) => b.score - a.score
+        || b.used - a.used
+        || b.row.count - a.row.count);
+    return matches.slice(0, limit || 20)
+        .map((m) => Object.assign({}, m.row, { usage: m.used }));
 }
 
 // Find the tag token being typed at the cursor. Returns
@@ -210,7 +263,8 @@ if (typeof module !== "undefined" && module.exports) {
         tacjpParseTSV, tacjpSearch, tacjpScore, tacjpCurrentToken,
         tacjpInsert, tacjpFormatTag, tacjpFormatCount, tacjpIsJapanese,
         tacjpPopupTop, tacjpMoveSelection,
-        TACJP_CATEGORY,
+        tacjpParseUsage, tacjpRecordUsage, tacjpPruneUsage, tacjpUsageBoost,
+        TACJP_CATEGORY, TACJP_USAGE_KEY, TACJP_FREQUENT_MIN,
     };
 }
 
@@ -237,7 +291,36 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
             replaceUnderscore: o["tacjp_replace_underscore"] !== false,
             maxCandidates: parseInt(o["tacjp_max_candidates"], 10) || 20,
             minChars: parseInt(o["tacjp_min_chars"], 10) || 1,
+            // default ON; only an explicit false in settings disables it
+            usageBoost: o["tacjp_usage_boost"] !== false,
         };
+    }
+
+    // Usage history lives in localStorage only (per browser); nothing
+    // is written on the server. Reset with:
+    //   localStorage.removeItem("tacjp-usage-v1")
+    let usageCache = null;
+    function loadUsage() {
+        if (usageCache) return usageCache;
+        try {
+            usageCache = tacjpParseUsage(
+                window.localStorage.getItem(TACJP_USAGE_KEY));
+        } catch (e) {
+            usageCache = {}; // storage unavailable (private mode etc.)
+        }
+        return usageCache;
+    }
+
+    function recordUsage(tag) {
+        const usage = loadUsage();
+        tacjpRecordUsage(usage, tag);
+        tacjpPruneUsage(usage);
+        try {
+            window.localStorage.setItem(
+                TACJP_USAGE_KEY, JSON.stringify(usage));
+        } catch (e) {
+            // quota/private mode: keep the in-memory counts only
+        }
     }
 
     function loadData() {
@@ -328,6 +411,13 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
                     ? "background:var(--background-fill-secondary,#374151)"
                     : "",
             ].join(";");
+            if (row.usage >= TACJP_FREQUENT_MIN) {
+                const markEl = document.createElement("span");
+                markEl.textContent = "✨";
+                markEl.title = `よく使うタグ（${row.usage}回使用）`;
+                markEl.style.cssText = "flex:none;";
+                item.appendChild(markEl);
+            }
             const tagEl = document.createElement("span");
             // preview as inserted (spaces), but without escape backslashes
             tagEl.textContent = tacjpFormatTag(row.tag, cfg.replaceUnderscore)
@@ -377,6 +467,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
             textarea.value, state.token, row.tag, settings().replaceUnderscore);
         textarea.value = result.text;
         textarea.selectionStart = textarea.selectionEnd = result.cursor;
+        if (settings().usageBoost) recordUsage(row.tag);
         hidePopup();
         textarea.focus();
         // let Gradio/other extensions notice the change
@@ -393,7 +484,9 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
             if (document.activeElement !== textarea) return;
             const current = tacjpCurrentToken(textarea.value, textarea.selectionStart);
             if (!current || current.text !== token.text) return;
-            const candidates = tacjpSearch(rows, token.text, cfg.maxCandidates);
+            const candidates = tacjpSearch(
+                rows, token.text, cfg.maxCandidates,
+                cfg.usageBoost ? loadUsage() : null);
             if (!candidates.length) return hidePopup();
             state.textarea = textarea;
             state.token = token;
